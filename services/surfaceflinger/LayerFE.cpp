@@ -113,6 +113,8 @@ std::optional<compositionengine::LayerFE::LayerSettings> LayerFE::prepareClientC
     prepareShadowClientComposition(*layerSettings, targetSettings.viewport);
 
     layerSettings->borderSettings = mSnapshot->borderSettings;
+    layerSettings->leftCornerTip = mSnapshot->leftCornerTip;
+    layerSettings->rightCornerTip = mSnapshot->rightCornerTip;
     layerSettings->boxShadowSettings = mSnapshot->boxShadowSettings;
     layerSettings->postProcessEffect = mSnapshot->postProcessEffect;
     layerSettings->postProcessUniforms = mSnapshot->postProcessUniforms;

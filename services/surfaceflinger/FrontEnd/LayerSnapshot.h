@@ -184,6 +184,7 @@ struct LayerSnapshot : public compositionengine::LayerFECompositionState {
     bool hasEffect() const;
     bool hasBoxShadowSettings() const;
     bool hasBorderSettings() const;
+    bool hasCornerTips() const;
     bool hasSomethingToDraw() const;
     bool isContentOpaque() const;
     bool isHiddenByPolicy() const;

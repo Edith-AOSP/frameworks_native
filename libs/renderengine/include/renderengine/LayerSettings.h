@@ -18,6 +18,7 @@
 
 #include <SkRuntimeEffect.h>
 #include <android/gui/BorderSettings.h>
+#include <android/gui/CornerTipSettings.h>
 #include <android/gui/BoxShadowSettings.h>
 #include <com_android_graphics_surfaceflinger_flags.h>
 #include <ftl/enum.h>
@@ -157,6 +158,10 @@ struct LayerSettings {
     ShadowSettings shadow;
 
     gui::BorderSettings borderSettings;
+
+    // HyperOS's corner tips: a stroked arc at each bottom corner of a floating window.
+    gui::CornerTipSettings leftCornerTip;
+    gui::CornerTipSettings rightCornerTip;
 
     gui::BoxShadowSettings boxShadowSettings;
 

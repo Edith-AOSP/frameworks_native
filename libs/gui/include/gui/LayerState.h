@@ -22,6 +22,7 @@
 #include <span>
 
 #include <android/gui/BorderSettings.h>
+#include <android/gui/CornerTipSettings.h>
 #include <android/gui/BoxShadowSettings.h>
 #include <android/gui/DisplayCaptureArgs.h>
 #include <android/gui/ISystemContentPriorityConstants.h>
@@ -172,7 +173,7 @@ public:
  * Used to communicate layer information between SurfaceFlinger and its clients.
  */
 struct layer_state_t {
-    using LayerChangedSet = BitSet<65>;
+    using LayerChangedSet = BitSet<66>;
 
     enum Permission {
         ACCESS_SURFACE_FLINGER = 0x1,
@@ -274,6 +275,10 @@ struct layer_state_t {
     static constexpr auto eDesiredMaxHdrHeadroomChanged = LayerChangedSet{62};
     static constexpr auto eCompositionFilterFlagChanged = LayerChangedSet{63};
     static constexpr auto ePostProcessChanged = LayerChangedSet{64};
+    // HyperOS: the two corner tips (bottom-left / bottom-right arcs) a floating window shows while
+    // it can be resized. Carried beside the border because HyperOS defines it the same way, as a
+    // per-layer draw state consumed by the same pass.
+    static constexpr auto eCornerTipsChanged = LayerChangedSet{65};
     // When adding a change flag, update LayerChangedSet to reflect new size requirement
 
     layer_state_t();
@@ -455,6 +460,12 @@ struct layer_state_t {
 
     // Draws an outline around the layer.
     gui::BorderSettings borderSettings;
+
+    // Draws HyperOS's corner tips: a stroked arc at the bottom corners of a floating window.
+    // Field order and meaning are those of HyperOS's CornerTipState, recovered from its shipped
+    // SurfaceFlinger; a zeroed state draws nothing.
+    gui::CornerTipSettings leftCornerTip;
+    gui::CornerTipSettings rightCornerTip;
 
     // Draws a sequence of box shadows under the layer.
     gui::BoxShadowSettings boxShadowSettings;

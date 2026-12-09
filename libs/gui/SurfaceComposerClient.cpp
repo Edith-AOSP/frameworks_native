@@ -2141,6 +2141,60 @@ SurfaceComposerClient::Transaction& SurfaceComposerClient::Transaction::setBorde
     return *this;
 }
 
+namespace {
+gui::CornerTipSettings makeCornerTipSettings(float centerX, const std::array<float, 3>& color,
+                                             float alpha, float thickness, float radius,
+                                             float degreeRange) {
+    gui::CornerTipSettings tip;
+    tip.centerX = centerX;
+    // HyperOS passes the colour as three un-multiplied components plus a separate alpha; AOSP
+    // packs the alpha into the colour (0xAARRGGBB, sRGB, not premultiplied).
+    const auto to8 = [](float v) {
+        return static_cast<int>(std::lround(std::clamp(v, 0.f, 1.f) * 255.f));
+    };
+    tip.color = (to8(alpha) << 24) | (to8(color[0]) << 16) | (to8(color[1]) << 8) | to8(color[2]);
+    tip.alpha = alpha;
+    tip.radius = radius;
+    tip.thickness = thickness;
+    tip.degreeRange = degreeRange;
+    return tip;
+}
+}  // namespace
+
+SurfaceComposerClient::Transaction&
+SurfaceComposerClient::Transaction::setLeftBottomCornerTip(const sp<SurfaceControl>& sc,
+                                                           float centerX,
+                                                           const std::array<float, 3>& color,
+                                                           float alpha, float thickness,
+                                                           float radius, float degreeRange) {
+    layer_state_t* s = getLayerState(sc);
+    if (!s) {
+        mStatus = BAD_INDEX;
+        return *this;
+    }
+    s->what |= layer_state_t::eCornerTipsChanged;
+    s->leftCornerTip =
+            makeCornerTipSettings(centerX, color, alpha, thickness, radius, degreeRange);
+    return *this;
+}
+
+SurfaceComposerClient::Transaction&
+SurfaceComposerClient::Transaction::setRightBottomCornerTip(const sp<SurfaceControl>& sc,
+                                                            float centerX,
+                                                            const std::array<float, 3>& color,
+                                                            float alpha, float thickness,
+                                                            float radius, float degreeRange) {
+    layer_state_t* s = getLayerState(sc);
+    if (!s) {
+        mStatus = BAD_INDEX;
+        return *this;
+    }
+    s->what |= layer_state_t::eCornerTipsChanged;
+    s->rightCornerTip =
+            makeCornerTipSettings(centerX, color, alpha, thickness, radius, degreeRange);
+    return *this;
+}
+
 SurfaceComposerClient::Transaction& SurfaceComposerClient::Transaction::setBoxShadowSettings(
         const sp<SurfaceControl>& sc, gui::BoxShadowSettings settings) {
     layer_state_t* s = getLayerState(sc);

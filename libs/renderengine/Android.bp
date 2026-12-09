@@ -88,6 +88,7 @@ filegroup {
         "skia/GLExtensions.cpp",
         "skia/ShaderCache.cpp",
         "skia/SkiaRenderEngine.cpp",
+        "skia/SmoothCornerClip.cpp",
         "skia/RenderDocUtils.cpp",
         "skia/BoxShadowUtils.cpp",
         "skia/SkiaGLRenderEngine.cpp",

@@ -19,6 +19,7 @@
 #include <cstdint>
 
 #include <android/gui/BorderSettings.h>
+#include <android/gui/CornerTipSettings.h>
 #include <android/gui/BoxShadowSettings.h>
 #include <android/gui/CachingHint.h>
 #include <common/LayerFilter.h>
@@ -152,6 +153,11 @@ struct LayerFECompositionState {
 
     // The settings to configure the outline of a layer.
     gui::BorderSettings borderSettings;
+
+    // HyperOS's corner tips: a stroked arc at each bottom corner of a floating window, drawn by
+    // the same pass as the border. A zeroed tip draws nothing.
+    gui::CornerTipSettings leftCornerTip;
+    gui::CornerTipSettings rightCornerTip;
 
     // The settings to configure box shadows of a layer.
     gui::BoxShadowSettings boxShadowSettings;

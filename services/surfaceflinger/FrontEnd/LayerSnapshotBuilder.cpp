@@ -1051,6 +1051,18 @@ void LayerSnapshotBuilder::updateSnapshot(LayerSnapshot& snapshot, const Args& a
     }
 
     if (forceUpdate ||
+        snapshot.clientChanges &
+                (layer_state_t::eCornerTipsChanged | layer_state_t::eAlphaChanged)) {
+        snapshot.leftCornerTip = requested.leftCornerTip;
+        snapshot.rightCornerTip = requested.rightCornerTip;
+        // The layer's alpha applies to the tips the same way it applies to the border. The tip
+        // carries its own alpha as a separate field (HyperOS's CornerTipState), so it is scaled
+        // there and the packed colour is left alone.
+        snapshot.leftCornerTip.alpha *= snapshot.alpha;
+        snapshot.rightCornerTip.alpha *= snapshot.alpha;
+    }
+
+    if (forceUpdate ||
         snapshot.changes.any(RequestedLayerState::Changes::Geometry |
                              RequestedLayerState::Changes::Input)) {
         updateInput(snapshot, requested, parentSnapshot, path, args, forMergedSnapshot);
@@ -1211,6 +1223,21 @@ RoundedCornerState LayerSnapshotBuilder::calculateLayerRoundedCornerSettings(
     layerSettings.effectiveRadii = requested.cornerRadii;
     layerSettings.requestedRadii = requested.cornerRadii;
     layerSettings.cropRect = snapshot.croppedBufferSize;
+
+    // A container layer - the task leash of a floating window - owns no buffer, so
+    // croppedBufferSize is empty even though the window manager gave it a crop. Two things then
+    // failed for a floating window:
+    //  - `layerSettingsValid` (updateRoundedCorner) requires a non-empty crop, so the leash's own
+    //    radius was discarded;
+    //  - `calculateParentRoundedCornerSettings` tests the corner region against the parent crop,
+    //    which was empty, so `childOverlapsParentCornerRegion` never matched and the layers that
+    //    actually draw (the client's VRI-* surface and any SurfaceView child) never inherited the
+    //    radius. That is why a floating window stayed square no matter what the leash was told.
+    // A layer with a requested radius and an explicit crop is exactly the case where the crop is
+    // the right region, so use it.
+    if (layerSettings.cropRect.isEmpty() && !requested.crop.isEmpty()) {
+        layerSettings.cropRect = FloatRect(requested.crop);
+    }
     return layerSettings;
 }
 

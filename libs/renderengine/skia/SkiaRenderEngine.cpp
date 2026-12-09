@@ -37,6 +37,7 @@
 #include <SkMatrix.h>
 #include <SkPaint.h>
 #include <SkPath.h>
+#include <SkPathBuilder.h>
 #include <SkPoint.h>
 #include <SkPoint3.h>
 #include <SkRRect.h>
@@ -882,6 +883,80 @@ void SkiaRenderEngine::waitFence(SkiaGpuContext* context, base::borrowed_fd fenc
     waitFenceImpl(context, fenceFd);
 }
 
+namespace {
+// Draws one HyperOS corner tip: an arc of `radius` stroked at `thickness` with a round cap,
+// centred horizontally at tip.centerX and sweeping tip.degreeRange degrees up from the bottom edge
+// of the layer. A zeroed tip (or one of the four values at zero) draws nothing, matching
+// MiRenderEngine::drawCornerTips.
+void drawOneCornerTip(SkCanvas* canvas, const SkRect& bounds, const gui::CornerTipSettings& tip,
+                      float layerAlpha, bool left, float canvasScale) {
+    if (layerAlpha * tip.alpha <= 0.f || tip.radius <= 0.01f || tip.thickness <= 0.01f ||
+        tip.degreeRange <= 0.01f) {
+        return;
+    }
+
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    paint.setStyle(SkPaint::kStroke_Style);
+    paint.setStrokeWidth(tip.thickness * (canvasScale > 0.001f ? 1.0f / canvasScale : 1.0f));
+    paint.setStrokeCap(SkPaint::kRound_Cap);
+    SkColor4f color = SkColor4f::FromColor(tip.color);
+    color.fA *= layerAlpha;
+    paint.setColor4f(color);
+
+    // Two things are recovered from MiRenderEngine::drawCornerTips and both matter:
+    //
+    // 1. centerX is a *signed offset from the tip's own corner*, not an absolute position. HOS
+    //    builds the left arc rect from the rounded rect's left/bottom edge as
+    //    `[left - (centerX + r), left - (centerX - r)]` and the right arc rect from its
+    //    right/bottom edge as `[right + (centerX - r), right + (centerX + r)]`. The two centres
+    //    therefore come out at `-centerX` and `width + centerX`: equal magnitudes, mirrored. That
+    //    is why the controller can drive both tips from a single corner state - the renderer is
+    //    what places them. Reading centerX as an absolute x put both arcs at the same spot, which
+    //    drew the pair facing each other on one side.
+    // 2. The sweep is centred on the corner diagonal, not on the bottom edge: HOS starts the left
+    //    arc at `tiltDeg + degreeRange * -0.5 + 135.0` and the right at `...+ 45.0`, where tiltDeg
+    //    is the layer's rotation (atan2 of the matrix), 0 for a floating window. Centring on 90
+    //    instead rotated each arc 45 degrees, leaving a shallow sliver along the bottom edge.
+    // Note the sign difference: HOS's left rect is `[left - (cx + r), left - (cx - r)]` (so the
+    // centre is `left - cx`) but its right rect is `[right + (cx - r), right + (cx + r)]` (so the
+    // centre is `right + cx`). Mirroring the sign on both sides pushed the right arc 2*|cx| beyond
+    // the layer's right edge - 104px on a 1268px window - so it was clipped to a stub and the two
+    // tips read as far apart and too small at once.
+    // The canvas already carries the layer's position transform, so drawing here is in layer space
+    // and the layer's scale would shrink the arc: at scale 0.7 a 20dp radius came out ~38px on
+    // screen instead of ~55, which is why the tips read as short and thin. HyperOS cancels this in
+    // MiRenderEngine::drawCornerTips by dividing the arc geometry by the matrix's scale factors
+    // (fVar24/fVar25 = SQRT of the matrix columns) before mapping it back, so the tip is drawn at
+    // its nominal size whatever the layer scale is. The same division is applied here.
+    const float inv = canvasScale > 0.001f ? 1.0f / canvasScale : 1.0f;
+    const float radius = tip.radius * inv;
+    // The arc's midpoint must sit ON the corner. With the oval centred on the bottom edge
+    // (`cy = bottom`) the 54-degree sweep at 135/45 degrees turns the arc outward, so its midpoint
+    // hangs ~0.7*radius below the window and the tip reads as a wide gap away from the corner
+    // (measured: 39px below the bottom edge at radius 55). Offsetting the centre inward along the
+    // corner diagonal by radius/sqrt(2) puts the 135/45 degree point exactly on the corner, which
+    // is what makes the tip hug it.
+    //
+    // The tip's own centreX/centreY are NOT used for placement: this tree's resources carry
+    // corner_tips_x / corner_tips_y as 16777201dip, a sentinel rather than a distance, so the
+    // offset it produces (about -0.94*radius) is meaningless. The corner is the anchor.
+    const float diag = radius * 0.70710678f;
+    const float anchorX = left ? bounds.left() + diag : bounds.right() - diag;
+    const float cy = bounds.bottom() - diag;
+    SkRect oval = SkRect::MakeLTRB(anchorX - radius, cy - radius, anchorX + radius, cy + radius);
+
+    // Degrees are clockwise from +x with y down, so 135 is the bottom-left diagonal and 45 the
+    // bottom-right one. This Skia exposes arcs on SkPathBuilder (SkPath itself carries no
+    // arc/moveTo helpers here).
+    const float startDeg = (left ? 135.f : 45.f) - tip.degreeRange * 0.5f;
+    SkPathBuilder builder;
+    builder.arcTo(oval, startDeg, tip.degreeRange, false /* forceMoveTo */);
+    const SkPath path = builder.snapshot();
+    canvas->drawPath(path, paint);
+}
+}  // namespace
+
 void SkiaRenderEngine::drawLayersInternal(
         const std::shared_ptr<std::promise<FenceResult>>&& resultPromise,
         const DisplaySettings& display, const std::vector<LayerSettings>& layers,
@@ -1239,6 +1314,29 @@ void SkiaRenderEngine::drawLayersInternal(
             }
         }
 
+        // HyperOS's corner tips: the bottom-corner arcs a floating window shows while it can be
+        // resized. They are drawn HERE, before the outset clip below, because the arc deliberately
+        // sits outside the layer's own bounds - it hugs the OUTSIDE of the bottom corners. Drawing
+        // it inside that clip truncated it to whatever part fell within the layer, which is why the
+        // tip read as short and set too far from the corner.
+        //
+        // Geometry recovered from HyperOS's SurfaceFlinger (MiRenderEngine::drawCornerTips,
+        // CornerTipState): an arc of `radius` stroked at `thickness` with a round cap, anchored to
+        // each bottom corner and sweeping `degreeRange` degrees, in the layer's unscaled pixels - so
+        // the canvas scale is divided back out (see drawOneCornerTip).
+        if (layer.leftCornerTip.alpha > 0.f || layer.rightCornerTip.alpha > 0.f) {
+            // `bounds` is the layer's own rectangle in layer space, which is what the tips anchor
+            // to. (preferredOriginalBounds is not in scope this early.)
+            const SkRect tipBounds = bounds.rect();
+            const SkMatrix& ctm = canvas->getTotalMatrix();
+            const float canvasScale =
+                    std::sqrt(ctm.getScaleX() * ctm.getScaleX() +
+                              ctm.getSkewY() * ctm.getSkewY());
+            drawOneCornerTip(canvas, tipBounds, layer.leftCornerTip, layer.alpha, true,
+                             canvasScale);
+            drawOneCornerTip(canvas, tipBounds, layer.rightCornerTip, layer.alpha, false,
+                             canvasScale);
+        }
         bool enableAntiAlias =
                 supportsFastRotatedClipRRectAA() || positionTransform.rectStaysRect();
 

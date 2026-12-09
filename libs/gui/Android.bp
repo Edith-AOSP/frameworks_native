@@ -104,6 +104,7 @@ filegroup {
     srcs: [
         "android/gui/BoxShadowSettings.aidl",
         "android/gui/BorderSettings.aidl",
+        "android/gui/CornerTipSettings.aidl",
     ],
 }
 
@@ -132,6 +133,7 @@ filegroup {
         "android/gui/BoxShadowSettings.aidl",
         "android/gui/CompositionFilterFlag.aidl",
         "android/gui/CornerRadiiData.aidl",
+        "android/gui/CornerTipSettings.aidl",
         "android/gui/DropInputMode.aidl",
         "android/gui/EarlyWakeupInfo.aidl",
         "android/gui/StalledTransactionInfo.aidl",

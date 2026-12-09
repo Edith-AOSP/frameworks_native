@@ -188,6 +188,16 @@ bool LayerSnapshot::hasBlur() const {
             (postProcessShader && postProcessTarget == layer_state_t::SampleTarget::Behind);
 }
 
+bool LayerSnapshot::hasCornerTips() const {
+    // HyperOS's rule (MiRenderEngine::drawCornerTips): a tip is drawn only when the layer alpha,
+    // its own alpha, the radius, the thickness and the swept degree range are all above zero.
+    const auto draws = [this](const gui::CornerTipSettings& tip) {
+        return alpha * tip.alpha > 0.f && tip.radius > 0.01f && tip.thickness > 0.01f &&
+                tip.degreeRange > 0.01f;
+    };
+    return draws(leftCornerTip) || draws(rightCornerTip);
+}
+
 bool LayerSnapshot::hasBorderSettings() const {
     return borderSettings.strokeWidth > 0;
 }
@@ -457,6 +467,10 @@ void LayerSnapshot::merge(const RequestedLayerState& requested, bool forceUpdate
     if (forceUpdate || requested.what & layer_state_t::eBorderSettingsChanged) {
         borderSettings = requested.borderSettings;
     }
+    if (forceUpdate || requested.what & layer_state_t::eCornerTipsChanged) {
+        leftCornerTip = requested.leftCornerTip;
+        rightCornerTip = requested.rightCornerTip;
+    }
     if (forceUpdate || requested.what & layer_state_t::eBoxShadowSettingsChanged) {
         boxShadowSettings = requested.boxShadowSettings;
     }
@@ -575,10 +589,11 @@ void LayerSnapshot::merge(const RequestedLayerState& requested, bool forceUpdate
                 (layer_state_t::eBufferChanged | layer_state_t::eDataspaceChanged |
                  layer_state_t::eApiChanged | layer_state_t::eShadowRadiusChanged |
                  layer_state_t::eBlurRegionsChanged | layer_state_t::eStretchChanged |
-                 layer_state_t::eEdgeExtensionChanged | layer_state_t::eBorderSettingsChanged)) {
+                 layer_state_t::eEdgeExtensionChanged | layer_state_t::eBorderSettingsChanged |
+                 layer_state_t::eCornerTipsChanged)) {
         forceClientComposition = shadowSettings.length > 0 || stretchEffect.hasEffect() ||
                 edgeExtensionEffect.hasEffect() || borderSettings.strokeWidth > 0 ||
-                !boxShadowSettings.boxShadows.empty() || hasSmpte2094_50;
+                hasCornerTips() || !boxShadowSettings.boxShadows.empty() || hasSmpte2094_50;
     }
 
     if (forceUpdate ||

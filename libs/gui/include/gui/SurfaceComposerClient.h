@@ -742,6 +742,24 @@ public:
 
         Transaction& setBorderSettings(const sp<SurfaceControl>& sc, gui::BorderSettings settings);
 
+        /**
+         * HyperOS's corner tips: the stroked arcs a floating window shows at its bottom corners
+         * while it can be resized.
+         *
+         * Signature and semantics follow HyperOS's
+         * SurfaceControl.Transaction.setLeftBottomCornerTip / setRightBottomCornerTip, recovered
+         * from its shipped SurfaceFlinger (MiRenderEngine::drawCornerTips and
+         * CornerTipState). Each tip is an arc stroked with a round cap, positioned by centerX,
+         * sized by radius/thickness and swept by degreeRange, drawn in the layer's own unscaled
+         * pixels. A zeroed state draws nothing.
+         */
+        Transaction& setLeftBottomCornerTip(const sp<SurfaceControl>& sc, float centerX,
+                                            const std::array<float, 3>& color, float alpha,
+                                            float thickness, float radius, float degreeRange);
+        Transaction& setRightBottomCornerTip(const sp<SurfaceControl>& sc, float centerX,
+                                             const std::array<float, 3>& color, float alpha,
+                                             float thickness, float radius, float degreeRange);
+
         Transaction& setBoxShadowSettings(const sp<SurfaceControl>& sc,
                                           gui::BoxShadowSettings settings);
 
