@@ -39,6 +39,7 @@
 
 #include "AutoBackendTexture.h"
 #include "BoxShadowUtils.h"
+#include "SmoothCornerClip.h"
 #include "RenderDocUtils.h"
 #include "android-base/macros.h"
 #include "compat/SkiaGpuContext.h"
@@ -152,6 +153,8 @@ protected:
     unique_ptr<SkiaGpuContext> mContext;
 
     BoxShadowUtils mBoxShadowUtils;
+    // HyperOS's corner coverage masks, shared by the floating-window clip and stroke.
+    SmoothCornerClip mSmoothCornerClip;
 
     GrContextOptions::PersistentCache& ganeshPersistentCache(const void* identity, ssize_t size);
 

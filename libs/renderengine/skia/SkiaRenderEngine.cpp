@@ -889,7 +889,7 @@ namespace {
 // of the layer. A zeroed tip (or one of the four values at zero) draws nothing, matching
 // MiRenderEngine::drawCornerTips.
 void drawOneCornerTip(SkCanvas* canvas, const SkRect& bounds, const gui::CornerTipSettings& tip,
-                      float layerAlpha, bool left, float canvasScale) {
+                      float layerAlpha, bool left, float canvasScale, float borderStroke) {
     if (layerAlpha * tip.alpha <= 0.f || tip.radius <= 0.01f || tip.thickness <= 0.01f ||
         tip.degreeRange <= 0.01f) {
         return;
@@ -941,9 +941,16 @@ void drawOneCornerTip(SkCanvas* canvas, const SkRect& bounds, const gui::CornerT
     // The tip's own centreX/centreY are NOT used for placement: this tree's resources carry
     // corner_tips_x / corner_tips_y as 16777201dip, a sentinel rather than a distance, so the
     // offset it produces (about -0.94*radius) is meaningless. The corner is the anchor.
+    // Put the arc's midpoint ON the corner, then push it clear of the window's own border. The
+    // border is stroked centred on the edge, so it occupies borderStroke/2 on each side; the tip is
+    // stroked at `radius` around its arc, so it occupies thickness/2. Moving the midpoint out by the
+    // sum of the two halves is what stops the arc touching the stroke - leaving it on the corner
+    // made the two strokes overlap along the diagonal.
     const float diag = radius * 0.70710678f;
-    const float anchorX = left ? bounds.left() + diag : bounds.right() - diag;
-    const float cy = bounds.bottom() - diag;
+    const float clear = (borderStroke + tip.thickness) * 0.5f;
+    const float outX = clear * 0.70710678f;
+    const float anchorX = left ? bounds.left() + diag - outX : bounds.right() - diag + outX;
+    const float cy = bounds.bottom() - diag + outX;
     SkRect oval = SkRect::MakeLTRB(anchorX - radius, cy - radius, anchorX + radius, cy + radius);
 
     // Degrees are clockwise from +x with y down, so 135 is the bottom-left diagonal and 45 the
@@ -1333,9 +1340,9 @@ void SkiaRenderEngine::drawLayersInternal(
                     std::sqrt(ctm.getScaleX() * ctm.getScaleX() +
                               ctm.getSkewY() * ctm.getSkewY());
             drawOneCornerTip(canvas, tipBounds, layer.leftCornerTip, layer.alpha, true,
-                             canvasScale);
+                             canvasScale, layer.borderSettings.strokeWidth);
             drawOneCornerTip(canvas, tipBounds, layer.rightCornerTip, layer.alpha, false,
-                             canvasScale);
+                             canvasScale, layer.borderSettings.strokeWidth);
         }
         bool enableAntiAlias =
                 supportsFastRotatedClipRRectAA() || positionTransform.rectStaysRect();
@@ -1417,10 +1424,32 @@ void SkiaRenderEngine::drawLayersInternal(
 
                 float cornerRadius = roundf(outlineRect.radii(SkRRect::kUpperLeft_Corner).fX);
 
-                mBoxShadowUtils.drawBorder(canvas, outlineRect.rect(), cornerRadius,
-                                           SkColor4f::FromColor(layer.borderSettings.color),
-                                           layer.borderSettings.strokeWidth,
-                                           shadowBoxBorderColorTransform);
+                // Floating windows draw their stroke from the same mask as their clip.
+                const SkColor4f borderColor = SkColor4f::FromColor(layer.borderSettings.color);
+                bool smoothBorderDrawn = false;
+                if (layer.borderSettings.smoothCorners) {
+                    // The stroke leash has no rounded-corner crop; its bounds carry the rounded
+                    // geometry.
+                    const SkRRect& borderRect = !roundRectClip.isEmpty() ? roundRectClip
+                                                                         : preferredOriginalBounds;
+                    if (!borderRect.isEmpty()) {
+                        // The border width is in device pixels; the canvas applies the layer scale.
+                        const float layerScale = std::max(
+                                std::sqrt(positionTransform.get(0) * positionTransform.get(0) +
+                                          positionTransform.get(3) * positionTransform.get(3) +
+                                          positionTransform.get(6) * positionTransform.get(6)),
+                                0.001f);
+                        smoothBorderDrawn = mSmoothCornerClip.drawBorder(
+                                canvas, borderRect,
+                                layer.borderSettings.strokeWidth / layerScale, borderColor);
+                    }
+                }
+                if (!smoothBorderDrawn) {
+                    mBoxShadowUtils.drawBorder(canvas, outlineRect.rect(), cornerRadius,
+                                               borderColor,
+                                               layer.borderSettings.strokeWidth,
+                                               shadowBoxBorderColorTransform);
+                }
             }
         }
 
@@ -1669,7 +1698,13 @@ void SkiaRenderEngine::drawLayersInternal(
         }
 
         if (!roundRectClip.isEmpty()) {
-            canvas->clipRRect(roundRectClip, enableAntiAlias);
+            // HyperOS clips the render pass with its corner coverage mask
+            // (MiRenderEngine::clipSmoothCorner) rather than with a circular SkRRect arc.
+            // SmoothCornerClip applies the shipped mask through SkCanvas::clipShader; it returns
+            // false when HyperOS itself would keep the plain arc, in which case that arc is used.
+            if (!mSmoothCornerClip.clip(canvas, roundRectClip)) {
+                canvas->clipRRect(roundRectClip, enableAntiAlias);
+            }
         }
 
         if (layer.renderCommandBuffer) {

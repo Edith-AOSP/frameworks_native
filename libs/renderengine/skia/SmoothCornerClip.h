@@ -16,61 +16,57 @@
 
 #pragma once
 
-#include <optional>
-
 #include <SkCanvas.h>
+#include <SkColor.h>
+#include <SkImage.h>
 #include <SkRRect.h>
 #include <SkRefCnt.h>
 #include <SkRuntimeEffect.h>
-
-#include <android/gui/BorderSettings.h>
-#include <android/gui/CornerTipSettings.h>
 
 namespace android {
 namespace renderengine {
 namespace skia {
 
 /**
- * HyperOS's smooth-corner clip.
+ * HyperOS's corner coverage masks.
  *
- * <p>HyperOS rounds a floating window by clipping the render pass rather than by setting a layer
- * radius: {@code MiRenderEngine::clipSmoothCorner} builds a SkSL runtime effect
- * ({@code makeCommonCornerShader}) and applies it with {@code SkCanvas::clipShader}. A layer
- * radius cannot do this job, because the pixels that draw belong to the client's own
- * {@code VRI-*} surface while the radius is a property of the window-manager container above it;
- * a canvas clip applies to everything drawn after it, which is the whole subtree.
- *
- * <p>The SkSL below is derived from the {@code makeCommonCornerShader} program recovered from the
- * shipped HyperOS SurfaceFlinger. That program composites an anti-aliased rounded-rectangle mask
- * from four per-corner radii; the simplified form here evaluates the same signed-distance field
- * directly, which produces the same coverage without HyperOS's 512x512 mask texture and its
- * per-corner interpolation uniforms.
- *
- * <p>Coverage is 1 inside the rounded rectangle and falls to 0 across a one-pixel band at the
- * edge, which is what the canvas clip multiplies into the drawn content.
+ * <p>Ports {@code MiRenderEngine::makeCommonCornerShader} and
+ * {@code makeCommonCornerStrokeShader} against the shipped 512x512 alpha masks. The clip and the
+ * stroke sample one outline.
  */
 class SmoothCornerClip {
 public:
     SmoothCornerClip() = default;
 
     /**
-     * Clips {@code canvas} to a rounded rectangle of {@code radii} about {@code bounds}.
+     * Clips {@code canvas} to {@code rrect} through the corner mask.
      *
-     * <p>Returns false, leaving the canvas untouched, when the radii are empty or the effect could
-     * not be built; the caller then draws unclipped exactly as it would without HyperOS's clip.
+     * <p>Returns false when a plain rounded-rect clip is the correct fallback.
      */
-    bool clip(SkCanvas* canvas, const SkRect& bounds, const SkVector radii[4]);
+    bool clip(SkCanvas* canvas, const SkRRect& rrect);
 
-    /** Convenience for a single uniform radius. */
-    bool clip(SkCanvas* canvas, const SkRect& bounds, float radius) {
-        const SkVector r = {radius, radius};
-        const SkVector radii[4] = {r, r, r, r};
-        return clip(canvas, bounds, radii);
-    }
+    /**
+     * Strokes the outline of {@code rrect} through the stroke mask.
+     *
+     * <p>Returns false when the stroke mask cannot be built or the corners are not circular.
+     */
+    bool drawBorder(SkCanvas* canvas, const SkRRect& rrect, float strokeWidth,
+                    const SkColor4f& color);
 
 private:
-    sk_sp<SkRuntimeEffect> mEffect;
-    bool mEffectFailed = false;
+    sk_sp<SkShader> makeCornerShader(const SkRRect& rrect, sk_sp<SkShader> image);
+    sk_sp<SkShader> makeCornerStrokeShader(const SkRRect& rrect, float strokeWidth,
+                                           sk_sp<SkShader> image);
+    bool ensureEffects();
+    bool ensureMasks();
+
+    sk_sp<SkRuntimeEffect> mCornerEffect;
+    sk_sp<SkRuntimeEffect> mStrokeEffect;
+    sk_sp<SkImage> mMaskNormal;
+    sk_sp<SkImage> mMaskInterp;
+    bool mCornerEffectFailed = false;
+    bool mStrokeEffectFailed = false;
+    bool mMasksFailed = false;
 };
 
 }  // namespace skia

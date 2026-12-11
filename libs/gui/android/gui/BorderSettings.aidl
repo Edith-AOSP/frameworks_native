@@ -21,4 +21,10 @@ parcelable BorderSettings {
     float strokeWidth;
     // Space is sRGB, not premultiplied, bit pattern is 0xAARRGGBB.
     int color;
+    // Draw this stroke from the same continuous-curvature rounded-rectangle SDF that clips a
+    // freeform window, instead of from circular arcs (BoxShadowUtils::drawBorder). Only the
+    // floating-window stroke sets it: a circular arc against a smooth clip leaves a sliver where
+    // the two shapes diverge near the tangent point (FFP-140). Every other border - PiP, bubbles,
+    // split - leaves this false and renders exactly as before.
+    boolean smoothCorners;
 }
