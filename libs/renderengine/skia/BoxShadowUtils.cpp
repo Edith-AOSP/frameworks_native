@@ -1,6 +1,7 @@
 #include "BoxShadowUtils.h"
 
 #include <SkRegion.h>
+#include <SkPathBuilder.h>
 #include <SkVertices.h>
 #include <common/trace.h>
 #include <algorithm>
@@ -50,23 +51,6 @@ half4 main(float2 fragCoord) {
     return keyColor + ambientColor * (half(1.0) - keyColor.a);
 }
 )");
-
-static sk_sp<SkVertices> getShadowFrameVertices(const SkRect& outer, const SkRect& inner) {
-    SkPoint positions[8] = {{outer.fLeft, outer.fTop},     {outer.fRight, outer.fTop},
-                            {outer.fRight, outer.fBottom}, {outer.fLeft, outer.fBottom},
-                            {inner.fLeft, inner.fTop},     {inner.fRight, inner.fTop},
-                            {inner.fRight, inner.fBottom}, {inner.fLeft, inner.fBottom}};
-
-    static const uint16_t kIndices[24] = {
-            0, 1, 5, 0, 5, 4, // Top
-            1, 2, 6, 1, 6, 5, // Right
-            2, 3, 7, 2, 7, 6, // Bottom
-            3, 0, 4, 3, 4, 7  // Left
-    };
-
-    return SkVertices::MakeCopy(SkVertices::kTriangles_VertexMode, 8, positions, positions, nullptr,
-                                24, kIndices);
-}
 
 BoxShadowUtils::BoxShadowUtils(RuntimeEffectManager& manager) : mManager(manager) {}
 
@@ -131,7 +115,8 @@ void BoxShadowUtils::drawBoxShadows(SkCanvas* canvas, const SkRect& rect, float 
     SkPaint shadowPaint;
     shadowPaint.setAntiAlias(false);
     shadowPaint.setColorFilter(colorTransform);
-    shadowPaint.setShader(builder.makeShader());
+    sk_sp<SkShader> shadowShader = builder.makeShader();
+    shadowPaint.setShader(shadowShader);
 
     if (isInteriorOccluded) {
         float kSin45Deg = 0.70710678118f;
@@ -144,8 +129,13 @@ void BoxShadowUtils::drawBoxShadows(SkCanvas* canvas, const SkRect& rect, float 
         killRect.fRight = floorf(killRect.fRight);
         killRect.fBottom = floorf(killRect.fBottom);
 
-        sk_sp<SkVertices> vertices = getShadowFrameVertices(unionDrawRect, killRect);
-        canvas->drawVertices(vertices, SkBlendMode::kSrcOver, shadowPaint);
+        // drawVertices does not rasterize the runtime shader on this renderer; the same frame is
+        // drawn as an even-odd path instead (FFP-162).
+        SkPathBuilder frameBuilder;
+        frameBuilder.setFillType(SkPathFillType::kEvenOdd);
+        frameBuilder.addRect(unionDrawRect);
+        frameBuilder.addRect(killRect);
+        canvas->drawPath(frameBuilder.detach(), shadowPaint);
 
         if (supportsFpk) {
             SFTRACE_NAME("FPKOptimization");
