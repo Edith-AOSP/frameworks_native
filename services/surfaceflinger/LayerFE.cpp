@@ -142,7 +142,9 @@ std::optional<compositionengine::LayerFE::LayerSettings> LayerFE::prepareClientC
             (FlagManager::getInstance().disable_transparent_region_hint())
             ? mSnapshot->geomLayerBounds
             : reduce(mSnapshot->geomLayerBounds, mSnapshot->transparentRegionHint);
-    layerSettings.geometry.positionTransform = mSnapshot->geomLayerTransform.asMatrix4();
+    // The 4x4 chain already carries any perspective from this layer and its ancestors, so children
+    // of a tilted layer tilt with it.
+    layerSettings.geometry.positionTransform = mSnapshot->geomLayerTransform4;
 
     // skip drawing content if the targetSettings indicate the content will be occluded
     const bool drawContent = targetSettings.realContentIsVisible || targetSettings.clearContent;

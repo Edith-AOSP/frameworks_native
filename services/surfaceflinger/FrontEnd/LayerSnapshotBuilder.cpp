@@ -20,6 +20,7 @@
 #include "FrontEnd/LayerSnapshot.h"
 #include "ui/Transform.h"
 
+#include <cmath>
 #include <numeric>
 #include <optional>
 
@@ -59,6 +60,113 @@ float getMaxHdrSdrRatio(float left, float right) {
     }
 
     return 0.f;
+}
+
+mat4 makeTranslation4(float x, float y, float z) {
+    mat4 m;
+    m[3][0] = x;
+    m[3][1] = y;
+    m[3][2] = z;
+    return m;
+}
+
+mat4 makeRotation4(float rotation, int axis) {
+    const float c = std::cos(rotation);
+    const float s = std::sin(rotation);
+    mat4 m;
+    if (axis == 0) {
+        m[1][1] = c;
+        m[1][2] = s;
+        m[2][1] = -s;
+        m[2][2] = c;
+    } else if (axis == 1) {
+        m[0][0] = c;
+        m[0][2] = -s;
+        m[2][0] = s;
+        m[2][2] = c;
+    } else {
+        m[0][0] = c;
+        m[0][1] = s;
+        m[1][0] = -s;
+        m[1][1] = c;
+    }
+    return m;
+}
+
+// Mirrors HOS RenderEngine's MiRenderEngine freeform transform. The params are
+// rotation[3], pivot[2], position[3], perspective, distance. The transform is applied in the
+// canvas space after the layer's geometry transform, pivoting on the bottom-center of the
+// mapped layer bounds.
+mat4 makeSurfaceRotation4(const std::array<float, 10>& params, const mat4& baseTransform,
+                          const FloatRect& bounds) {
+    const auto mapPoint = [&](float x, float y, float& outX, float& outY) {
+        const float px = baseTransform[0][0] * x + baseTransform[1][0] * y + baseTransform[3][0];
+        const float py = baseTransform[0][1] * x + baseTransform[1][1] * y + baseTransform[3][1];
+        const float pw = baseTransform[0][3] * x + baseTransform[1][3] * y + baseTransform[3][3];
+        if (std::fabs(pw) > 1e-6f) {
+            outX = px / pw;
+            outY = py / pw;
+        } else {
+            outX = px;
+            outY = py;
+        }
+    };
+
+    float left = bounds.left, right = bounds.right, top = bounds.top, bottom = bounds.bottom;
+    float x0, y0, x1, y1, x2, y2, x3, y3;
+    mapPoint(left, top, x0, y0);
+    mapPoint(right, top, x1, y1);
+    mapPoint(right, bottom, x2, y2);
+    mapPoint(left, bottom, x3, y3);
+    const float mappedLeft = std::min({x0, x1, x2, x3});
+    const float mappedRight = std::max({x0, x1, x2, x3});
+    const float mappedTop = std::min({y0, y1, y2, y3});
+    const float mappedBottom = std::max({y0, y1, y2, y3});
+    const float height = mappedBottom - mappedTop;
+    const float distance = params[9];
+    const float tanHalfFov = std::tan(params[8] * 3.14159265358979323846f / 360.f);
+    if (height <= 0.f || distance == 0.f || tanHalfFov <= 0.f) {
+        return mat4();
+    }
+    const float cameraDistance = height / tanHalfFov;
+    const float denominator = cameraDistance + params[7];
+    if (denominator == 0.f) {
+        return mat4();
+    }
+    const float depthScale = cameraDistance / denominator;
+
+    mat4 perspective;
+    perspective[2][3] = -1.f / distance;
+    mat4 scale;
+    scale[0][0] = depthScale;
+    scale[1][1] = depthScale;
+    const mat4 rotation = makeRotation4(params[2], 2) * makeRotation4(params[1], 1) *
+            makeRotation4(params[0], 0);
+    const mat4 c = perspective * rotation * scale;
+
+    mat4 projected;
+    projected[0][0] = c[0][0];
+    projected[0][1] = c[0][1];
+    projected[0][2] = 0.f;
+    projected[0][3] = c[0][3];
+    projected[1][0] = c[1][0];
+    projected[1][1] = c[1][1];
+    projected[1][2] = 0.f;
+    projected[1][3] = c[1][3];
+    projected[2][0] = 0.f;
+    projected[2][1] = 0.f;
+    projected[2][2] = 1.f;
+    projected[2][3] = 0.f;
+    projected[3][0] = c[3][0];
+    projected[3][1] = c[3][1];
+    projected[3][2] = 0.f;
+    projected[3][3] = c[3][3];
+
+    const float pivotX = (mappedLeft + mappedRight) * 0.5f;
+    const float pivotY = mappedBottom;
+    return makeTranslation4(pivotX, pivotY, 0.f) * projected *
+            makeTranslation4(-pivotX, -pivotY, 0.f) *
+            makeTranslation4(params[5], params[6], 0.f);
 }
 
 FloatRect getMaxDisplayBounds(const DisplayInfos& displays) {
@@ -1122,7 +1230,8 @@ void LayerSnapshotBuilder::updateSnapshot(LayerSnapshot& snapshot, const Args& a
     }
 
     // computed snapshot properties
-    snapshot.forceClientComposition = snapshot.shadowSettings.length > 0 ||
+    snapshot.forceClientComposition = snapshot.hasPerspective ||
+            snapshot.shadowSettings.length > 0 ||
             snapshot.stretchEffect.hasEffect() || snapshot.edgeExtensionEffect.hasEffect() ||
             snapshot.borderSettings.strokeWidth > 0 ||
             !snapshot.boxShadowSettings.boxShadows.empty() ||
@@ -1360,6 +1469,7 @@ void LayerSnapshotBuilder::updateLayerBounds(LayerSnapshot& snapshot,
                                              const RequestedLayerState& requested,
                                              const LayerSnapshot& parentSnapshot,
                                              uint32_t primaryDisplayRotationFlags) {
+    snapshot.hasPerspective = parentSnapshot.hasPerspective || requested.hasSurfaceRotation;
     if (FlagManager::getInstance().mirror_with_crop()) {
         // Fetch the requested transform to update to.
         ui::Transform t = snapshot.ignoreLocalTransform ? ui::Transform()
@@ -1378,6 +1488,8 @@ void LayerSnapshotBuilder::updateLayerBounds(LayerSnapshot& snapshot,
     }
 
     snapshot.geomLayerTransform = parentSnapshot.geomLayerTransform * snapshot.localTransform;
+    const mat4 baseLayerTransform4 =
+            parentSnapshot.geomLayerTransform4 * snapshot.localTransform.asMatrix4();
     const bool transformWasInvalid = snapshot.invalidTransform;
     snapshot.invalidTransform = !LayerSnapshot::isTransformValid(snapshot.geomLayerTransform);
     if (snapshot.invalidTransform) {
@@ -1428,6 +1540,14 @@ void LayerSnapshotBuilder::updateLayerBounds(LayerSnapshot& snapshot,
 
     if (!snapshot.geomLayerCrop.isEmpty()) {
         snapshot.geomLayerBounds = snapshot.geomLayerBounds.intersect(snapshot.geomLayerCrop);
+    }
+
+    snapshot.geomLayerTransform4 = baseLayerTransform4;
+    if (requested.hasSurfaceRotation) {
+        snapshot.geomLayerTransform4 =
+                makeSurfaceRotation4(requested.surfaceRotation, baseLayerTransform4,
+                                      snapshot.geomLayerBounds) *
+                baseLayerTransform4;
     }
 
     snapshot.transformedBounds = snapshot.geomLayerTransform.transform(snapshot.geomLayerBounds);

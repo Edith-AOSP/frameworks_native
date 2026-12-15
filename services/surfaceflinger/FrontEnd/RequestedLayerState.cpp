@@ -352,6 +352,13 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
     if (clientState.what & layer_state_t::eMatrixChanged) {
         requestedTransform.set(matrix.dsdx, matrix.dtdy, matrix.dtdx, matrix.dsdy);
     }
+
+    if (clientState.what & layer_state_t::eSurfaceRotationChanged) {
+        surfaceRotation = clientState.surfaceRotation.m;
+        // Matches HOS: the effect is active while a rotation or the z position is non-zero.
+        hasSurfaceRotation = surfaceRotation[0] != 0.f || surfaceRotation[1] != 0.f ||
+                surfaceRotation[2] != 0.f || surfaceRotation[7] != 0.f;
+    }
     if (clientState.what & layer_state_t::eMetadataChanged) {
         const int32_t requestedGameMode =
                 clientState.metadata.getInt32(gui::METADATA_GAME_MODE, -1);

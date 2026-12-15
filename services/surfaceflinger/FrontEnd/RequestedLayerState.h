@@ -126,6 +126,9 @@ struct RequestedLayerState : layer_state_t {
     bool potentialCursor{false};
     bool protectedByApp{false}; // application requires protected path to external sink
     ui::Transform requestedTransform;
+    // HyperOS 3D rotation params: rotation[3], pivot[2], position[3], perspective, distance.
+    bool hasSurfaceRotation = false;
+    std::array<float, 10> surfaceRotation{};
     std::shared_ptr<renderengine::ExternalTexture> externalTexture;
     gui::GameMode gameMode;
     scheduler::LayerInfo::FrameRate requestedFrameRate;

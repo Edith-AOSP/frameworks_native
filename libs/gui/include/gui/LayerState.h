@@ -19,6 +19,7 @@
 
 #include <stdint.h>
 #include <sys/types.h>
+#include <array>
 #include <span>
 
 #include <android/gui/BorderSettings.h>
@@ -173,7 +174,7 @@ public:
  * Used to communicate layer information between SurfaceFlinger and its clients.
  */
 struct layer_state_t {
-    using LayerChangedSet = BitSet<66>;
+    using LayerChangedSet = BitSet<67>;
 
     enum Permission {
         ACCESS_SURFACE_FLINGER = 0x1,
@@ -279,6 +280,9 @@ struct layer_state_t {
     // it can be resized. Carried beside the border because HyperOS defines it the same way, as a
     // per-layer draw state consumed by the same pass.
     static constexpr auto eCornerTipsChanged = LayerChangedSet{65};
+    // HyperOS-style 3D rotation: rotation[3], pivot[2], position[3], perspective, distance,
+    // matching SurfaceControl.Transaction.setSurfaceRotation.
+    static constexpr auto eSurfaceRotationChanged = LayerChangedSet{66};
     // When adding a change flag, update LayerChangedSet to reflect new size requirement
 
     layer_state_t();
@@ -302,7 +306,8 @@ struct layer_state_t {
             layer_state_t::eClientDrawnCornerRadiusChanged | layer_state_t::eCropChanged |
             layer_state_t::eDestinationFrameChanged | layer_state_t::eMatrixChanged |
             layer_state_t::ePositionChanged | layer_state_t::eTransformToDisplayInverseChanged |
-            layer_state_t::eTransparentRegionChanged | layer_state_t::eEdgeExtensionChanged;
+            layer_state_t::eTransparentRegionChanged | layer_state_t::eEdgeExtensionChanged |
+            layer_state_t::eSurfaceRotationChanged;
 
     // Buffer and related updates.
     static constexpr auto BUFFER_CHANGES = layer_state_t::eApiChanged |
@@ -411,6 +416,13 @@ struct layer_state_t {
         }
         inline bool operator!=(const matrix22_t& other) const { return !(*this == other); }
     };
+    struct surfaceRotation_t {
+        std::array<float, 10> m{};
+        status_t write(Parcel& output) const;
+        status_t read(const Parcel& input);
+        inline bool operator==(const surfaceRotation_t& other) const { return m == other.m; }
+        inline bool operator!=(const surfaceRotation_t& other) const { return !(*this == other); }
+    };
     sp<IBinder> surface;
     int32_t layerId;
     LayerChangedSet what;
@@ -422,6 +434,7 @@ struct layer_state_t {
     uint32_t mask;
     uint8_t reserved;
     matrix22_t matrix;
+    surfaceRotation_t surfaceRotation;
     gui::CornerRadii cornerRadii;
     gui::CornerRadii clientDrawnCornerRadii;
     FloatRect clientDrawnCornerRadiusCrop;

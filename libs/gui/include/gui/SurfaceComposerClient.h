@@ -573,6 +573,9 @@ public:
                 float alpha);
         Transaction& setMatrix(const sp<SurfaceControl>& sc,
                 float dsdx, float dtdx, float dtdy, float dsdy);
+        // HyperOS 3D rotation: rotation[3], pivot[2], position[3], perspective, distance.
+        Transaction& setSurfaceRotation(const sp<SurfaceControl>& sc,
+                const std::array<float, 10>& params);
         Transaction& setCrop(const sp<SurfaceControl>& sc, const Rect& crop);
         Transaction& setCrop(const sp<SurfaceControl>& sc, const FloatRect& crop);
         Transaction& setCornerRadius(const sp<SurfaceControl>& sc, float cornerRadius);

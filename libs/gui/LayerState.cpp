@@ -127,6 +127,7 @@ status_t layer_state_t::write(Parcel& output) const
     SAFE_PARCEL(output.writeUint32, flags);
     SAFE_PARCEL(output.writeUint32, mask);
     SAFE_PARCEL(matrix.write, output);
+    SAFE_PARCEL(surfaceRotation.write, output);
     SAFE_PARCEL(output.writeFloat, crop.top);
     SAFE_PARCEL(output.writeFloat, crop.left);
     SAFE_PARCEL(output.writeFloat, crop.bottom);
@@ -292,6 +293,7 @@ status_t layer_state_t::read(const Parcel& input)
     SAFE_PARCEL(input.readUint32, &mask);
 
     SAFE_PARCEL(matrix.read, input);
+    SAFE_PARCEL(surfaceRotation.read, input);
     SAFE_PARCEL(input.readFloat, &crop.top);
     SAFE_PARCEL(input.readFloat, &crop.left);
     SAFE_PARCEL(input.readFloat, &crop.bottom);
@@ -615,6 +617,14 @@ void layer_state_t::sanitize(int32_t permissions) {
         }
     }
 
+    if (what & eSurfaceRotationChanged) {
+        if (!(permissions & Permission::ROTATE_SURFACE_FLINGER)) {
+            what &= ~eSurfaceRotationChanged;
+            surfaceRotation = surfaceRotation_t();
+            ALOGE("Stripped surface rotation transform in sanitize");
+        }
+    }
+
     if (what & eFlagsChanged) {
         if ((flags & eLayerIsDisplayDecoration) &&
             !(permissions & Permission::INTERNAL_SYSTEM_WINDOW)) {
@@ -696,6 +706,10 @@ void layer_state_t::merge(const layer_state_t& other) {
     if (other.what & eMatrixChanged) {
         what |= eMatrixChanged;
         matrix = other.matrix;
+    }
+    if (other.what & eSurfaceRotationChanged) {
+        what |= eSurfaceRotationChanged;
+        surfaceRotation = other.surfaceRotation;
     }
     if (other.what & eTransparentRegionChanged) {
         what |= eTransparentRegionChanged;
@@ -976,6 +990,7 @@ layer_state_t::LayerChangedSet layer_state_t::diff(const layer_state_t& other) c
     }
     CHECK_DIFF(diff, eAlphaChanged, other, color.a);
     CHECK_DIFF(diff, eMatrixChanged, other, matrix);
+    CHECK_DIFF(diff, eSurfaceRotationChanged, other, surfaceRotation);
     if (other.what & eTransparentRegionChanged &&
         (!mNotDefCmpState.transparentRegion.hasSameRects(
                 other.mNotDefCmpState.transparentRegion))) {
@@ -1090,6 +1105,20 @@ status_t layer_state_t::matrix22_t::read(const Parcel& input) {
     SAFE_PARCEL(input.readFloat, &dtdx);
     SAFE_PARCEL(input.readFloat, &dtdy);
     SAFE_PARCEL(input.readFloat, &dsdy);
+    return NO_ERROR;
+}
+
+status_t layer_state_t::surfaceRotation_t::write(Parcel& output) const {
+    for (float v : m) {
+        SAFE_PARCEL(output.writeFloat, v);
+    }
+    return NO_ERROR;
+}
+
+status_t layer_state_t::surfaceRotation_t::read(const Parcel& input) {
+    for (float& v : m) {
+        SAFE_PARCEL(input.readFloat, &v);
+    }
     return NO_ERROR;
 }
 void layer_state_t::updateTransparentRegion(const Region& transparentRegion) {

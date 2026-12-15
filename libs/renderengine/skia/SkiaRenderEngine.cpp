@@ -1130,9 +1130,12 @@ void SkiaRenderEngine::drawLayersInternal(
             canvas->drawAnnotation(SkRect::MakeEmpty(), layer.name.c_str(),
                                    SkData::MakeWithCString(layerSettings.str().c_str()));
         }
-        // Layers have a local transform that should be applied to them
-        SkMatrix positionTransform = getSkM44(layer.geometry.positionTransform).asM33();
-        canvas->concat(positionTransform);
+        // Layers have a local transform that should be applied to them. A full SkM44 is used so a
+        // perspective transform (the HyperOS-style 3D open) is not flattened to 2D; the 2D form is
+        // still derived for the clip/AA heuristics below.
+        SkM44 positionTransform44 = getSkM44(layer.geometry.positionTransform);
+        canvas->concat(positionTransform44);
+        SkMatrix positionTransform = positionTransform44.asM33();
 
         const auto [bounds, roundRectClip] =
                 getBoundsAndClip(layer.geometry.boundaries, layer.geometry.roundedCornersCrop,

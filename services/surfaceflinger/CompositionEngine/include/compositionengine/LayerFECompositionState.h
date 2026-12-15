@@ -132,6 +132,9 @@ struct LayerFECompositionState {
 
     // The transform from layer local coordinates to composition coordinates
     ui::Transform geomLayerTransform;
+    // Full 4x4 version of geomLayerTransform, carrying a HyperOS-style perspective transform from
+    // this layer or an ancestor so that children inherit the tilt.
+    mat4 geomLayerTransform4;
 
     // The inverse of the layer transform
     ui::Transform geomInverseLayerTransform;

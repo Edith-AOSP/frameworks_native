@@ -107,6 +107,8 @@ struct LayerSnapshot : public compositionengine::LayerFECompositionState {
     bool hasReadyFrame; // used in post composition to check if there is another frame ready
     bool autoRefresh;
     ui::Transform localTransformInverse;
+    // True when this layer or an ancestor carries a HyperOS 3D transform.
+    bool hasPerspective = false;
     gui::WindowInfo inputInfo;
     ui::Transform localTransform;
     // set to true if this snapshot will ignore local transforms. Used when the snapshot
