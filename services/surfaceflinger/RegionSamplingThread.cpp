@@ -268,124 +268,142 @@ void RegionSamplingThread::captureSample() {
         return;
     }
 
-    std::vector<RegionSamplingThread::Descriptor> descriptors;
-    Region sampleRegion;
+    // Each descriptor samples the composition immediately below its own stop layer. Several
+    // stop layers can be active at once (the top and bottom caption of each floating window,
+    // and multiple floating windows). Stopping the layer traversal at the first stop layer
+    // encountered would hide every layer of windows above it from their own descriptors, so
+    // group descriptors by stop layer and capture one screenshot per group.
+    struct CaptureGroup {
+        uint32_t stopLayerId = UNASSIGNED_LAYER_ID;
+        std::vector<Descriptor> descriptors;
+        Region sampleRegion;
+    };
+    std::vector<CaptureGroup> groups;
+    std::unordered_map<uint32_t, size_t> groupByStopLayer;
     for (const auto& [listener, descriptor] : mDescriptors) {
-        sampleRegion.orSelf(descriptor.area);
-        descriptors.emplace_back(descriptor);
+        auto [it, inserted] = groupByStopLayer.emplace(descriptor.stopLayerId, groups.size());
+        if (inserted) {
+            CaptureGroup group;
+            group.stopLayerId = descriptor.stopLayerId;
+            groups.emplace_back(std::move(group));
+        }
+        CaptureGroup& group = groups[it->second];
+        group.descriptors.emplace_back(descriptor);
+        group.sampleRegion.orSelf(descriptor.area);
     }
 
-    const Rect sampledBounds = sampleRegion.bounds();
+    std::unordered_set<uint64_t> usedBuffers;
+    for (CaptureGroup& group : groups) {
+        const Rect sampledBounds = group.sampleRegion.bounds();
+        if (sampledBounds.isEmpty()) {
+            continue;
+        }
+        const uint32_t stopLayerId = group.stopLayerId;
 
-    std::unordered_set<sp<IRegionSamplingListener>, SpHash<IRegionSamplingListener>> listeners;
-
-    auto layerFilterFn = [&](const char* layerName, uint32_t layerId, const Rect& bounds,
-                             const ui::Transform transform, bool& outStopTraversal) -> bool {
-        // Likewise if we just found a stop layer, set the flag and abort
-        for (const auto& [area, stopLayerId, listener] : descriptors) {
+        auto layerFilterFn = [&](const char* layerName, uint32_t layerId, const Rect& bounds,
+                                 const ui::Transform transform, bool& outStopTraversal) -> bool {
+            // Likewise if we just found the stop layer for this group, set the flag and abort
             if (stopLayerId != UNASSIGNED_LAYER_ID && layerId == stopLayerId) {
                 outStopTraversal = true;
                 return false;
             }
-        }
 
-        // Compute the layer's position on the screen
-        constexpr bool roundOutwards = true;
-        Rect transformed = transform.transform(bounds, roundOutwards);
+            // Compute the layer's position on the screen
+            constexpr bool roundOutwards = true;
+            Rect transformed = transform.transform(bounds, roundOutwards);
 
-        // If this layer doesn't intersect with the larger sampledBounds, skip capturing it
-        Rect ignore;
-        if (!transformed.intersect(sampledBounds, &ignore)) return false;
+            // If this layer doesn't intersect with the larger sampledBounds, skip capturing it
+            Rect ignore;
+            if (!transformed.intersect(sampledBounds, &ignore)) return false;
 
-        // If the layer doesn't intersect a sampling area, skip capturing it
-        bool intersectsAnyArea = false;
-        for (const auto& [area, stopLayer, listener] : descriptors) {
-            if (transformed.intersect(area, &ignore)) {
-                intersectsAnyArea = true;
-                listeners.insert(listener);
+            // If the layer doesn't intersect a sampling area, skip capturing it
+            bool intersectsAnyArea = false;
+            for (const auto& descriptor : group.descriptors) {
+                if (transformed.intersect(descriptor.area, &ignore)) {
+                    intersectsAnyArea = true;
+                    break;
+                }
             }
+            if (!intersectsAnyArea) return false;
+
+            ALOGV("Traversing [%s] [%d, %d, %d, %d]", layerName, bounds.left, bounds.top,
+                  bounds.right, bounds.bottom);
+
+            return true;
+        };
+
+        auto filterFn = [&](const frontend::LayerSnapshot& snapshot, bool& outStopTraversal) -> bool {
+            const Rect bounds = frontend::RequestedLayerState::reduce(
+                    Rect(snapshot.geomLayerBounds), snapshot.transparentRegionHint);
+            const ui::Transform transform = snapshot.geomLayerTransform;
+            return layerFilterFn(snapshot.name.c_str(), snapshot.path.id, bounds, transform,
+                                 outStopTraversal);
+        };
+
+        const uint64_t bufferKey = (static_cast<uint64_t>(sampledBounds.getWidth()) << 32) |
+                static_cast<uint32_t>(sampledBounds.getHeight());
+        usedBuffers.insert(bufferKey);
+        std::shared_ptr<renderengine::ExternalTexture>& buffer = mCachedBuffers[bufferKey];
+        if (!buffer) {
+            const uint32_t usage = GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_HW_RENDER |
+                    GRALLOC_USAGE_HW_TEXTURE;
+            sp<GraphicBuffer> graphicBuffer = sp<GraphicBuffer>::make(
+                    sampledBounds.getWidth(), sampledBounds.getHeight(), PIXEL_FORMAT_RGBA_8888, 1,
+                    usage, "RegionSamplingThread");
+            const status_t bufferStatus = graphicBuffer->initCheck();
+            LOG_ALWAYS_FATAL_IF(bufferStatus != OK,
+                                "captureSample: Buffer failed to allocate: %d", bufferStatus);
+            buffer = std::make_shared<renderengine::impl::ExternalTexture>(
+                    graphicBuffer, mFlinger.getRenderEngine(),
+                    renderengine::impl::ExternalTexture::Usage::WRITEABLE);
         }
-        if (!intersectsAnyArea) return false;
 
-        ALOGV("Traversing [%s] [%d, %d, %d, %d]", layerName, bounds.left, bounds.top, bounds.right,
-              bounds.bottom);
+        SurfaceFlinger::ScreenshotArgs screenshotArgs{
+                .captureTypeVariant = std::monostate{},
+                .displayIdVariant = std::nullopt,
+                .snapshotRequest =
+                        SurfaceFlinger::SnapshotRequestArgs{.uid = gui::Uid::INVALID,
+                                                            .snapshotFilterFn = filterFn},
+                .sourceCrop = sampledBounds,
+                .size = sampledBounds.getSize(),
+                .dataspace = ui::Dataspace::V0_SRGB,
+                .disableBlur = true,
+                .isGrayscale = false,
+                .isSecure = true,
+                .preserveDisplayColors = false,
+                .debugName = "RegionSampling"};
 
-        return true;
-    };
+        std::vector<std::pair<Layer*, sp<LayerFE>>> layers;
+        mFlinger.setScreenshotSnapshotsAndDisplayState(
+                screenshotArgs, static_cast<ui::PixelFormat>(buffer->getPixelFormat()));
+        FenceResult fenceResult =
+                mFlinger.captureScreenshot(screenshotArgs, buffer, nullptr).get();
+        if (fenceResult.ok()) {
+            fenceResult.value()->waitForever(LOG_TAG);
+        }
 
-    auto filterFn = [&](const frontend::LayerSnapshot& snapshot, bool& outStopTraversal) -> bool {
-        const Rect bounds = frontend::RequestedLayerState::reduce(Rect(snapshot.geomLayerBounds),
-                                                                  snapshot.transparentRegionHint);
-        const ui::Transform transform = snapshot.geomLayerTransform;
-        return layerFilterFn(snapshot.name.c_str(), snapshot.path.id, bounds, transform,
-                             outStopTraversal);
-    };
+        ALOGV("Sampling %zu descriptors", group.descriptors.size());
+        std::vector<float> lumas = sampleBuffer(buffer->getBuffer(), sampledBounds.leftTop(),
+                                                group.descriptors);
+        if (lumas.size() != group.descriptors.size()) {
+            ALOGW("collected %zu median luma values for %zu descriptors", lumas.size(),
+                  group.descriptors.size());
+            continue;
+        }
 
-    std::shared_ptr<renderengine::ExternalTexture> buffer = nullptr;
-    if (mCachedBuffer && mCachedBuffer->getBuffer()->getWidth() == sampledBounds.getWidth() &&
-        mCachedBuffer->getBuffer()->getHeight() == sampledBounds.getHeight()) {
-        buffer = mCachedBuffer;
-    } else {
-        const uint32_t usage =
-                GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_HW_RENDER | GRALLOC_USAGE_HW_TEXTURE;
-        sp<GraphicBuffer> graphicBuffer =
-                sp<GraphicBuffer>::make(sampledBounds.getWidth(), sampledBounds.getHeight(),
-                                        PIXEL_FORMAT_RGBA_8888, 1, usage, "RegionSamplingThread");
-        const status_t bufferStatus = graphicBuffer->initCheck();
-        LOG_ALWAYS_FATAL_IF(bufferStatus != OK, "captureSample: Buffer failed to allocate: %d",
-                            bufferStatus);
-        buffer = std::make_shared<
-                renderengine::impl::ExternalTexture>(graphicBuffer, mFlinger.getRenderEngine(),
-                                                     renderengine::impl::ExternalTexture::Usage::
-                                                             WRITEABLE);
-    }
-
-    SurfaceFlinger::ScreenshotArgs
-            screenshotArgs{.captureTypeVariant = std::monostate{},
-                           .displayIdVariant = std::nullopt,
-                           .snapshotRequest =
-                                   SurfaceFlinger::SnapshotRequestArgs{.uid = gui::Uid::INVALID,
-                                                                       .snapshotFilterFn =
-                                                                               filterFn},
-                           .sourceCrop = sampledBounds,
-                           .size = sampledBounds.getSize(),
-                           .dataspace = ui::Dataspace::V0_SRGB,
-                           .disableBlur = true,
-                           .isGrayscale = false,
-                           .isSecure = true,
-                           .preserveDisplayColors = false,
-                           .debugName = "RegionSampling"};
-
-    std::vector<std::pair<Layer*, sp<LayerFE>>> layers;
-    mFlinger.setScreenshotSnapshotsAndDisplayState(screenshotArgs,
-                                                   static_cast<ui::PixelFormat>(
-                                                           buffer->getPixelFormat()));
-    FenceResult fenceResult = mFlinger.captureScreenshot(screenshotArgs, buffer, nullptr).get();
-    if (fenceResult.ok()) {
-        fenceResult.value()->waitForever(LOG_TAG);
-    }
-
-    std::vector<Descriptor> activeDescriptors;
-    for (const auto& descriptor : descriptors) {
-        if (listeners.count(descriptor.listener) != 0) {
-            activeDescriptors.emplace_back(descriptor);
+        for (size_t d = 0; d < group.descriptors.size(); ++d) {
+            group.descriptors[d].listener->onSampleCollected(lumas[d]);
         }
     }
 
-    ALOGV("Sampling %zu descriptors", activeDescriptors.size());
-    std::vector<float> lumas =
-            sampleBuffer(buffer->getBuffer(), sampledBounds.leftTop(), activeDescriptors);
-    if (lumas.size() != activeDescriptors.size()) {
-        ALOGW("collected %zu median luma values for %zu descriptors", lumas.size(),
-              activeDescriptors.size());
-        return;
+    for (auto it = mCachedBuffers.begin(); it != mCachedBuffers.end();) {
+        if (usedBuffers.find(it->first) == usedBuffers.end()) {
+            it = mCachedBuffers.erase(it);
+        } else {
+            ++it;
+        }
     }
 
-    for (size_t d = 0; d < activeDescriptors.size(); ++d) {
-        activeDescriptors[d].listener->onSampleCollected(lumas[d]);
-    }
-
-    mCachedBuffer = buffer;
     SFTRACE_INT(lumaSamplingStepTag, static_cast<int>(samplingStep::noWorkNeeded));
 }
 
